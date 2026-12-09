@@ -1,0 +1,53 @@
+name: ci
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+env:
+  ENGINE: docker  # for .devcontainer/build.sh: the image below is built by docker
+  # A real design for the indexer (see the neorv32 step)
+  NEORV32_COMMIT: f462f142824ee2f31bfaaa174073801bc013a29b
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: docker/setup-buildx-action@v3
+      # GHDL is built from source in the image (about ten minutes): the layers are kept
+      # in the Actions cache, so that happens only when the Containerfile changes
+      - name: build the image
+        uses: docker/build-push-action@v6
+        with:
+          context: .devcontainer
+          file: .devcontainer/Containerfile
+          tags: localhost/vhdl-scope-dev:latest
+          load: true
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+      - run: .devcontainer/build.sh run ruff check src tests
+      - run: .devcontainer/build.sh run pytest -q
+      - name: neorv32
+        # the whole SoC with its peripherals on: no error, no index warning, and the
+        # invariants of the index hold (every edge has its step back, ranges fit ...)
+        run: |
+          git init -q neorv32 && cd neorv32
+          git fetch -q --depth 1 https://github.com/stnolting/neorv32 "$NEORV32_COMMIT"
+          git checkout -q FETCH_HEAD && cd ..
+          .devcontainer/build.sh run bash -ec '
+            cd neorv32/rtl/core
+            vs="python -m vhdl_scope.cli"
+            $vs build --db /tmp/n.db --top neorv32_top --work=neorv32 \
+                -gIO_WDT_EN=true -gIO_UART0_EN=true -gIO_SPI_EN=true -gIO_TWI_EN=true \
+                -gIMEM_EN=true -gDMEM_EN=true -gRISCV_ISA_M=true -gOCD_EN=true *.vhd | tee /tmp/build.log
+            grep -q "GHDL reported 0 errors" /tmp/build.log
+            test -z "$($vs sql --db /tmp/n.db "SELECT value FROM meta WHERE key=\"index_warnings\"" | tail -n +2)"
+            python /workspaces/vhdl-scope/tests/invariants.py /tmp/n.db | tee /tmp/inv.log
+            ! grep -qv " 0 problems" /tmp/inv.log
+            $vs check --db /tmp/n.db --only loop
+            $vs fsm --db /tmp/n.db
+          '
