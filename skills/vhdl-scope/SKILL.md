@@ -23,7 +23,9 @@ vhdl-scope build --top core --work=mylib pkg.vhd core.vhd -gWIDTH=16
 Files in dependency order (packages first). `--work=LIB` applies to the files after it.
 Run `vhdl-scope status` first in a new session; `rebuild --if-stale`, or
 `--rebuild-if-stale` on any query, after the sources change. If the build says nothing was
-elaborated, read `vhdl-scope diags --errors`: GHDL must accept every unit the top needs.
+elaborated, read `vhdl-scope diags --errors`: GHDL must accept every unit the top needs,
+and the generics of the top need a value (`-gNAME=VALUE`). `-frelaxed` and `--std=93` go to
+GHDL.
 
 ## Names
 
@@ -52,7 +54,7 @@ In the output a signal, port or variable is a `var`, a generic a `param`, a cons
 | Registers, their clock and async reset | `regs [ROOT]` |
 | Clock domain crossings | `cdc [ROOT]` |
 | State machines and transitions | `fsm [ROOT]` |
-| Loops, multiple drivers, undriven, unread, open inputs | `check [ROOT] [--only CAT]` |
+| Loops, multiple drivers, undriven, unread, open inputs, latches | `check [ROOT] [--only CAT]` |
 | Why is this instance / block not there? | `whynot NAME` |
 | What changed against another index? | `diff OLD.db` |
 | Something else | `sql "SELECT ..."` with `schema` |
@@ -63,6 +65,8 @@ Every command takes `--json` and `--limit N`.
 
 - `<-` data, `<?` a condition, `<@` a clock; `[reg]` is where a cone stops.
 - A black box is a component with no entity bound to it: the trace stops at its ports.
-- A process variable is traced whole, and a subprogram call is one step: it reads its `in`
-  arguments and writes its `out` arguments.
+- A subprogram call is one step: it reads its `in` arguments and writes its `out`
+  arguments.
+- Two-process designs work member by member: `fanin top.r.state`, and `fsm` finds a state
+  held in a member of a record register.
 - `cdc` and `check` are structural hints, not sign-off.

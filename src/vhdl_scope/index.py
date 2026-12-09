@@ -1168,9 +1168,21 @@ class Indexer:
                     set_here.add(G.ident(nodes.Get_Identifier(f)))
             if has("Actual", a):
                 self.leaves(B, scope, nodes.Get_Actual(a), [])
+        bind = self.binding(s) if via_component else Null
+        for a in G.chain(nodes.Get_Generic_Map_Aspect_Chain(bind)) if bind else ():
+            if not (has("Formal", a) and has("Actual", a) and nodes.Get_Formal(a)):
+                continue
+            f, act = nodes.Get_Formal(a), nodes.Get_Actual(a)
+            if nodes.Get_Kind(f) not in NAMES:
+                continue
+            passed_on = act and nodes.Get_Kind(act) in NAMES and nodes.Get_Kind(
+                nodes.Get_Named_Entity(act) or act) == K.Interface_Constant_Declaration
+            if not passed_on:
+                set_here.add(G.ident(nodes.Get_Identifier(f)))
         if cbid is not None and cbid not in self.overridden:
             self.overridden[cbid] = set_here
-        self.connections(B, scope, s, cid, formal_scope, (fid, line), formal_inst)
+        self.connections(B, scope, s, cid, formal_scope, (fid, line), formal_inst,
+                         self.bound_names(s) if via_component and cbid is not None else {})
 
     def formal_of(self, a: int, positional: int):
         """(interface declaration, lo, hi of the formal inside the port) of an association."""
@@ -1183,8 +1195,42 @@ class Indexer:
             return ent, f if f != fb else Null
         return positional, Null
 
+    def binding(self, s: int) -> int:
+        """The binding indication of a component instance: from a configuration
+        declaration, or from a specification in the architecture."""
+        for field in ("Component_Configuration", "Configuration_Specification"):
+            if has(field, s):
+                spec = getattr(nodes, "Get_" + field)(s)
+                if spec and nodes.Get_Binding_Indication(spec):
+                    return nodes.Get_Binding_Indication(spec)
+        return Null
+
+    def bound_names(self, s: int) -> dict[int, str]:
+        """Port of the component -> the port of the entity it is bound to, where the
+        binding (`for u : comp use entity e port map (a => i)`) gives it another name."""
+        out: dict[int, str] = {}
+        bind = self.binding(s)
+        if not bind:
+            return out
+        for a in G.chain(nodes.Get_Port_Map_Aspect_Chain(bind)):
+            if not (has("Formal", a) and has("Actual", a)):
+                continue
+            f, act = nodes.Get_Formal(a), nodes.Get_Actual(a)
+            if not f or not act or nodes.Get_Kind(f) not in NAMES \
+                    or nodes.Get_Kind(act) not in NAMES:
+                continue
+            port, comp_port = nodes.Get_Named_Entity(f), nodes.Get_Named_Entity(act)
+            if port and comp_port and self.name(port).lower() != self.name(comp_port).lower():
+                out[comp_port] = self.name(port)
+        return out
+
     def connections(self, B: Body, scope: Scope, s: int, cid: int, formal_scope: int,
-                    inst_loc, sub: int = Null) -> None:
+                    inst_loc, sub: int = Null, renamed: dict[int, str] | None = None) -> None:
+        renamed = renamed or {}
+
+        def pname(port: int) -> str:
+            return renamed.get(port) or self.name(port)
+
         ports = list(G.chain(nodes.Get_Port_Chain(formal_scope))) if formal_scope else []
         connected: set[int] = set()
         pos, named = 0, False
@@ -1209,7 +1255,7 @@ class Indexer:
                 fid, line = inst_loc
             conn_id = self.new_id("conn")
             if k == K.Association_Element_Open or not has("Actual", a):
-                self.rows["conn"].append((conn_id, cid, B.id, self.name(port), dirn,
+                self.rows["conn"].append((conn_id, cid, B.id, pname(port), dirn,
                                           self.port_default(port, dirn), fid, line))
                 continue
             actual = nodes.Get_Actual(a)
@@ -1221,7 +1267,7 @@ class Indexer:
                 whole, _ = self.text_at(self.name_start(part), (",",))
                 if "=>" in whole:
                     text = whole
-            self.rows["conn"].append((conn_id, cid, B.id, self.name(port), dirn, clean(text, 120),
+            self.rows["conn"].append((conn_id, cid, B.id, pname(port), dirn, clean(text, 120),
                                       fid, line))
             items: list[Leaf] = []
             b = self.base(B, scope, actual) if nodes.Get_Kind(actual) in NAMES + SELECTS else None
@@ -1246,7 +1292,7 @@ class Indexer:
             if p not in connected and nodes.Get_Kind(p) == K.Interface_Signal_Declaration:
                 conn_id = self.new_id("conn")
                 dirn = MODE.get(nodes.Get_Mode(p), "in")
-                self.rows["conn"].append((conn_id, cid, B.id, self.name(p), dirn,
+                self.rows["conn"].append((conn_id, cid, B.id, pname(p), dirn,
                                           self.port_default(p, dirn), *inst_loc))
 
     def name_start(self, n: int) -> int:

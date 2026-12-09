@@ -50,7 +50,7 @@ What text search cannot give, because it comes from elaboration:
 | How does A reach B? | `path A B` |
 | Registers, clocks, resets, crossings | `regs`, `cdc` |
 | State machines | `fsm` |
-| Loops, multiple drivers, undriven, unread, open inputs | `check` |
+| Loops, multiple drivers, undriven, unread, open inputs, latches | `check` |
 | Why is this not in the design? | `whynot NAME` |
 | What changed since another index? | `diff OLD.db` |
 | Anything else | `sql`, `schema`, `graph`; the Python API `vhdl_scope.Design` |
@@ -91,16 +91,25 @@ of the sensitivity list that it also tests are its asynchronous resets.
 ## Limits
 
 - **GHDL has to accept the design.** An analysis error in a unit that the top needs means no
-  hierarchy (the errors are in `diags`). An entity instantiated directly (`entity work.x`)
-  must be in the build; only an instance of a *component* without a matching entity becomes
-  a black box.
-- Values of generics and constants are read for scalars, enumerations, bit vectors and
-  strings. Records and other arrays are shown as written.
-- A process variable has no elaborated width (GHDL elaborates processes only when it
-  synthesises); it is traced whole. Subprogram bodies are not followed: a call reads its
-  `in` arguments and writes its `out` arguments.
-- Latches are not inferred: a process without an edge is combinational.
-- Not tried: configurations declarations, VHDL-2019 interfaces, external names, PSL.
+  hierarchy (the errors are in `diags`; `def` and `outline` still work). GHDL options go
+  through: `-frelaxed` for code that needs it, `--std=93`.
+- An entity instantiated directly (`entity work.x`) must be in the build; the build names
+  the ones that are missing. Only an instance of a *component* without a matching entity
+  becomes a black box.
+- The generics of the top need a value: a default, or `-gNAME=VALUE` (integers,
+  enumerations, strings, bit vectors, reals).
+- Values of generics and constants are read for scalars, enumerations, reals, bit vectors
+  and strings. Records and other arrays are shown as written, or as `?`.
+- A variable of a process has its elaborated type when the type is declared outside the
+  process. Subprogram bodies are not followed: a call reads its `in` arguments and writes
+  its `out` arguments.
+- A whole assignment (`r <= r_next`, `v := r`) keeps bit positions, so a member of a record
+  is traced alone through the two-process style. An expression (`a & b`, a function call)
+  does not: every bit of the target depends on every bit read.
+- `check` reports a latch only for the plain case: a signal that some path of a process
+  without a clock leaves unassigned.
+- The ports of a `block` are not in the index. Not tried: VHDL-2019 interfaces, external
+  names, PSL.
 - No self-check against the frontend's own driver analysis (slang-scope's `--self-check`).
 
 ## Install
@@ -132,5 +141,6 @@ one more reason there is no bundle.
   process on an internal error
 - `core.py`, `query.py`, `trace.py`, `checks.py`, `explain.py`, `diff.py`, `api.py`, `cli.py`:
   the query side, taken from slang-scope
-- `tests/fixtures/soc`, `tests/fixtures/zoo`: the designs the tests run on
-- `spike/`: the first experiments against libghdl, kept for reference
+- `tests/fixtures/soc`, `zoo`, `cfg`: the designs the tests run on
+- `spike/`: the first experiments against libghdl, and `sweep.py`, which builds an index
+  with every entity of a file list as the top and reports what breaks (used on open-logic)

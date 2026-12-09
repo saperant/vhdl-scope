@@ -78,6 +78,7 @@ Inst = c_void_p
 configure = _ada("vhdl__configuration__configure", Node, c_int32, c_int32, c_int32)
 _add_verification_units = _ada("vhdl__configuration__add_verification_units", None)
 _apply_generic_override = _ada("vhdl__configuration__apply_generic_override", None, Node)
+_instance_location = _ada("files_map__location_instance_to_location", c_int32, c_int32)
 _check_top = _ada("vhdl__configuration__check_entity_declaration_top", None, Node, c_bool)
 _entity_from_configuration = _ada("vhdl__utils__get_entity_from_configuration", Node, Node)
 _elab_top_unit = _ada("elab__vhdl_insts__elab_top_unit", Inst, Node)
@@ -187,8 +188,15 @@ class Sources:
 
     def loc(self, location: int) -> tuple[int, int, int, int] | None:
         """(file entry, line, column, offset in the file), None for no location."""
-        if not location:
-            return None
+        for _ in range(8):
+            if not location:
+                return None
+            # inside an instantiated package the text is a copy without lines of its own
+            # (under the name of the file it was copied from): where it was instantiated
+            outer = _instance_location(location)
+            if not outer:
+                break
+            location = outer
         sfe = files_map.Location_To_File(location)
         if not sfe or not self.regular(sfe):
             return None

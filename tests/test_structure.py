@@ -86,3 +86,38 @@ def test_outline_of_a_package(zoo):
     assert "enum M_FAST = 2  mode_t" in out
     assert 'localparam MAGIC = x"a5"' in out
     assert "function parity" in out
+
+
+def build_cfg(design, soc, top):
+    text = (soc.cwd.parent / "cfg" / "cfg.vhd").read_text()
+    return design({"cfg.vhd": text}, "--top", top)
+
+
+def test_binding_picks_architecture_generics_and_port_names(design, soc):
+    """`for u1 : cell use entity work.cell(slow) generic map (INV => true)` and a
+    component whose ports have other names than the entity's."""
+    d = build_cfg(design, soc, "cfg_top")
+    assert "u1  cell  [INV=true]" in d("tree")
+    assert d.sql("SELECT count(*) FROM inst i JOIN sym s ON s.body_id=i.body_id "
+                 "WHERE s.name='m' GROUP BY i.path") == [["1"]]  # only u1 is `slow`
+    out = d("fanin", "cfg_top.z[1]")
+    assert "<- cfg_top.u2.y" in out and "<- cfg_top.d[1]  [primary input]" in out
+    assert "in    a  std_logic  <= d(1)" in d("show", "cfg_top.u2")
+
+
+def test_configuration_as_the_top(design, soc):
+    d = build_cfg(design, soc, "cfg")
+    assert "indexed 4 instances (3 elaborations) of top cfg_top" in d.build_output
+
+
+def test_architecture_by_name(design, soc):
+    text = (soc.cwd.parent / "cfg" / "cfg.vhd").read_text()
+    d = design({"cfg.vhd": text}, "--top", "cell", "--arch", "slow")
+    assert d.sql("SELECT count(*) FROM sym WHERE name='m'") == [["1"]]
+
+
+def test_instantiated_generic_package(design, soc):
+    d = build_cfg(design, soc, "cfg_top")
+    assert "in d  v_t" in d("outline", "cfg_top")
+    assert d.sql("SELECT width FROM sym WHERE rel='d'") == [["8"]]
+    assert "data: .d" in d("drivers", "cfg_top.q")
