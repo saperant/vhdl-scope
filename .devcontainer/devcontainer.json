@@ -1,0 +1,26 @@
+{
+  "name": "vhdl-scope (GHDL + libghdl, nvc)",
+  // the image: .devcontainer/build.sh (GHDL built from source with its build
+  // tree kept, pyGHDL, nvc, a Python venv)
+  "image": "localhost/vhdl-scope-dev:latest",
+  "workspaceFolder": "/workspaces/vhdl-scope",
+  // mounted by runArgs' -v, which relabels the tree for SELinux (`:Z`) under podman
+  // and docker alike; docker's --mount, where workspaceMount goes, cannot
+  "workspaceMount": "",
+  "runArgs": ["--volume=${localWorkspaceFolder}:/workspaces/vhdl-scope:Z"],
+  // the image's `ubuntu` user, given the uid of whoever opens the folder
+  "remoteUser": "ubuntu",
+  "customizations": {
+    "vscode": {
+      "settings": {
+        "python.defaultInterpreterPath": "/opt/vhdl-scope-py/bin/python",
+        "terminal.integrated.defaultProfile.linux": "bash"
+      },
+      "extensions": [
+        "ms-python.python",
+        "ms-python.vscode-pylance",
+        "charliermarsh.ruff"
+      ]
+    }
+  }
+}

@@ -1,0 +1,64 @@
+# vhdl-scope development image: the third-party VHDL front ends the index is
+# built on or checked against, each pinned and proved at build time.
+#
+#   GHDL   built from source (mcode back end) with libghdl; the source and
+#          build trees stay in /opt/ghdl-src, because an Ada program that
+#          reads GHDL's elaborated design compiles against them
+#   pyGHDL the ctypes binding of libghdl, from the same checkout, in the venv
+#   nvc    the release package: a second elaborator to compare hierarchies with
+#
+# Build: .devcontainer/build.sh
+FROM ubuntu:24.04
+
+ARG GHDL_COMMIT=4422d603f1deb10841a554525a5732323438b698
+ARG GHDL_VERSION=6.1.0
+ARG NVC_VERSION=1.23.1
+
+ENV DEBIAN_FRONTEND=noninteractive \
+    LANG=C.UTF-8
+
+RUN apt-get update && apt-get install -y --no-install-recommends \
+        ca-certificates curl git make gcc g++ gnat zlib1g-dev \
+        python3 python3-venv python3-dev \
+        sqlite3 less ripgrep \
+    && rm -rf /var/lib/apt/lists/*
+
+# GHDL, at the commit of the v${GHDL_VERSION} tag
+RUN git init -q /opt/ghdl-src && cd /opt/ghdl-src \
+    && git remote add origin https://github.com/ghdl/ghdl \
+    && git fetch -q --depth 1 origin "$GHDL_COMMIT" \
+    && git checkout -q FETCH_HEAD \
+    && mkdir build && cd build \
+    && ../configure --prefix=/opt/ghdl --enable-libghdl --enable-synth \
+    && make -j"$(nproc)" \
+    && make install
+ENV PATH=/opt/ghdl/bin:$PATH \
+    GHDL_SRC=/opt/ghdl-src \
+    GHDL_BUILD=/opt/ghdl-src/build
+
+# nvc
+RUN curl -fsSL -o /tmp/nvc.deb \
+        "https://github.com/nickg/nvc/releases/download/r${NVC_VERSION}/nvc_${NVC_VERSION}-1_amd64_ubuntu-24.04.deb" \
+    && apt-get update && apt-get install -y --no-install-recommends /tmp/nvc.deb \
+    && rm -rf /tmp/nvc.deb /var/lib/apt/lists/*
+
+# Python: a venv with uv, pyGHDL from the GHDL checkout, and the dev tools
+ENV VIRTUAL_ENV=/opt/vhdl-scope-py
+RUN python3 -m venv "$VIRTUAL_ENV"
+ENV PATH=$VIRTUAL_ENV/bin:$PATH \
+    UV_PROJECT_ENVIRONMENT=$VIRTUAL_ENV
+RUN pip install --no-cache-dir uv \
+    && uv pip install --no-cache /opt/ghdl-src pytest ruff networkx
+
+# Proof: every tool answers, and libghdl loads through pyGHDL
+RUN ghdl version | head -1 | grep -F "$GHDL_VERSION" \
+    && test -e "/opt/ghdl/lib/libghdl-$(echo "$GHDL_VERSION" | tr . _).so" \
+    && nvc --version | head -1 | grep -F "$NVC_VERSION" \
+    && gnatmake --version | head -1 \
+    && python -c "import pyGHDL.libghdl as l; l.initialize(); print('libghdl ok')"
+
+# The checkout is used as it is mounted, by whatever user runs the container: no
+# install step writes into the image's venv.
+ENV PYTHONPATH=/workspaces/vhdl-scope/src \
+    HOME=/tmp
+WORKDIR /workspaces/vhdl-scope
