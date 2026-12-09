@@ -106,12 +106,12 @@ def parser() -> argparse.ArgumentParser:
                                help="leave out crossings that look like a synchronizer")),
         no_binds)
     add("check", "structural findings: combinational loops, multiple drivers, undriven and "
-                 "unread signals, floating inputs, flops without a reset value",
+                 "unread signals, floating inputs, latches, flops without a reset value",
         (("root",), dict(nargs="?", help="instance path or entity (default: whole design)")),
         (("--only",), dict(action="append", metavar="CATEGORY",
-                           choices=["loop", "multidriven", "undriven", "floating", "noreset",
-                                    "unread"],
-                           help="loop, multidriven, undriven, floating, noreset or unread "
+                           choices=["loop", "multidriven", "undriven", "floating", "latch",
+                                    "noreset", "unread"],
+                           help="loop, multidriven, undriven, floating, latch, noreset or unread "
                                 "(repeatable)")),
         no_binds)
     add("fsm", "state machines below an instance: states, reset state and transitions",

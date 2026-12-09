@@ -244,6 +244,7 @@ CATEGORIES = {
     "multidriven": "variable assigned by more than one process",
     "undriven": "read but never driven",
     "floating": "input port left unconnected",
+    "latch": "signal that keeps its value on some path of a combinational process",
     "noreset": "flop that is never assigned a constant (no reset value)",
     "unread": "driven but never read",
 }
@@ -283,6 +284,8 @@ def findings(ix: Index, insts: list[Inst], only: set[str] | None = None,
             out += multidriven(ix, body_id, members[0], n)
         if "floating" in want:
             out += floating(ix, body_id, members[0], n)
+        if "latch" in want:
+            out += latches(ix, body_id, members[0], n)
         if "noreset" in want:
             out += noreset(ix, body_id, members[0], n)
         for inst in each:
@@ -445,6 +448,56 @@ def floating(ix: Index, body_id: int, inst: Inst, n: int) -> list[Finding]:
             "AND k.expr IS NULL AND c.bind IS NULL ORDER BY k.id", (body_id,)):
         out.append(Finding("floating", f"{inst.path}.{rel}.{port}",
                            f"input {port} of {module} is not connected", fid, line, n))
+    return out
+
+
+def latches(ix: Index, body_id: int, inst: Inst, n: int) -> list[Finding]:
+    """Signals of a process without a clock that some path through the process leaves
+    unassigned: an `if` without `else` around every assignment. A case is complete in VHDL,
+    so it covers when every alternative assigns."""
+    out = []
+    for pid, pfile, pline, pend in ix.q(
+            "SELECT id, file_id, line, end_line FROM proc WHERE body_id=? AND kind='process' "
+            "AND seq=0", (body_id,)):
+        below: dict[int | None, list] = {}
+        for cid, parent, kind in ix.q("SELECT id, parent, kind FROM ctx WHERE proc_id=?",
+                                      (pid,)):
+            below.setdefault(parent, []).append((cid, kind))
+        writes = ix.q(
+            "SELECT f.ctx_id, a.sym_id, a.lo, a.hi, f.file_id, f.line FROM flow f "
+            "JOIN access a ON a.flow_id=f.id WHERE f.proc_id=? AND a.role='w' "
+            "AND a.sym_id IS NOT NULL AND f.kind IS NULL ORDER BY f.id", (pid,))
+        done: set[int] = set()
+        for _ctx, sym_id, lo, hi, fid, line in writes:
+            if sym_id in done:
+                continue
+            sym = ix.sym(sym_id)
+            if sym.file_id == pfile and pline <= (sym.line or 0) <= (pend or pline):
+                done.add(sym_id)  # a variable of the process
+                continue
+            # the levels with an assignment that covers this one
+            at = {w[0] for w in writes if w[1] == sym_id and (
+                w[2] is None or (lo is not None and w[2] <= lo and w[3] >= hi))}
+
+            def assigned(level, at=at, below=below) -> bool:
+                if level in at:
+                    return True
+                for cid, kind in below.get(level, ()):
+                    if kind == "if":
+                        other = [c for c, k in below.get(cid, ()) if k == "else"]
+                        if other and assigned(cid) and assigned(other[0]):
+                            return True
+                    elif kind == "case":
+                        items = [c for c, k in below.get(cid, ()) if k in ("item", "default")]
+                        if items and all(assigned(c) for c in items):
+                            return True
+                return False
+
+            if not assigned(None):
+                done.add(sym_id)
+                part = ix.label(make_node(inst, sym, lo, hi))
+                out.append(Finding("latch", part, "not assigned on every path of the "
+                                   "process: it keeps its value (a latch)", fid, line, n))
     return out
 
 

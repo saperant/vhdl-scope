@@ -102,3 +102,37 @@ end architecture;
     out = d("fsm")
     assert "one.st  fsm, 3 states (st_t)" in out
     assert "S0 -> S1" in out and "S1 -> S2" in out
+
+
+LATCH = """
+library ieee; use ieee.std_logic_1164.all;
+entity l is port (en, a, b : in std_logic; s : in std_logic_vector(1 downto 0);
+                  q, ok1, ok2, ok3, half : out std_logic; v : out std_logic_vector(1 downto 0));
+end entity;
+architecture rtl of l is begin
+  p : process (all)
+    variable t : std_logic;
+  begin
+    if en = '1' then q <= a; end if;                   -- a latch
+    ok1 <= '0';
+    if en = '1' then ok1 <= a; end if;                 -- a default before
+    if en = '1' then ok2 <= a; elsif b = '1' then ok2 <= b; else ok2 <= '0'; end if;
+    case s is
+      when "00" => ok3 <= a; half <= a;
+      when "01" => ok3 <= b;
+      when others => ok3 <= '0';
+    end case;                                          -- half: one alternative only
+    if en = '1' then t := a; end if;                   -- a variable: not reported
+    v(0) <= a;
+    if en = '1' then v(1) <= b; end if;                -- one bit of v
+  end process;
+end architecture;
+"""
+
+
+def test_latches(design):
+    d = design({"l.vhd": LATCH}, "--top", "l")
+    out = d("check", "--only", "latch")
+    assert "latch: l.q:" in out and "latch: l.half:" in out and "latch: l.v[1]:" in out
+    assert "ok" not in out and "l.p.t" not in out
+    assert "found: 3 latch" in out or out.count("latch: ") == 3

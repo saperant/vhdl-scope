@@ -866,6 +866,8 @@ class Indexer:
             c = self.cond(B, scope, pid, ctx, [cnd], "if", text or None, [])
             self.sequential(B, scope, pid, stmts, c, clocks)
             clause = nodes.Get_Else_Clause(clause)
+            if not clause:
+                return  # no else: the check for latches counts on there being no level
             ctx, first = self.branch(B, pid, c, ctx, "else"), False
 
     def find_clocks(self, B: Body, scope: Scope, n: int, out: list[Leaf], depth: int = 0) -> None:
