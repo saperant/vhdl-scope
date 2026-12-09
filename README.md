@@ -1,7 +1,7 @@
 # vhdl-scope
 
 A cscope for elaborated VHDL, made for AI agents and for people in a terminal. It is the
-sibling of [slang-scope](../slang-scope) (SystemVerilog): the same index, the same commands,
+sibling of [slang-scope](https://github.com/saperant/slang-scope) (SystemVerilog): the same index, the same commands,
 the same output, with GHDL as the frontend.
 
 `vhdl-scope build` analyses and elaborates the design once with GHDL and stores the facts in
@@ -129,9 +129,24 @@ wheel that brings them, so the supported way to run it is the container:
 (or open the folder in VS Code with Dev Containers). The query side needs only Python and
 SQLite: an index built in the container can be read anywhere.
 
-GHDL is GPL-2.0-or-later and vhdl-scope loads it as a shared library. vhdl-scope's own code
-is MIT; what the combination means for a distributed binary is an open question, which is
-one more reason there is no bundle.
+## Licence
+
+vhdl-scope's own code, everything in this repository, is under the MIT licence
+([LICENSE](LICENSE)). The repository holds no third-party code.
+
+What it needs at run time has its own terms:
+
+| | licence | how it is used |
+|---|---|---|
+| [GHDL](https://github.com/ghdl/ghdl) (`libghdl`, `pyGHDL`) | GPL-2.0-or-later | loaded as a shared library to build an index |
+| [nvc](https://github.com/nickg/nvc) | GPL-3.0-or-later | in the development image only, as a second opinion; not used by the code |
+
+Building an index runs vhdl-scope and libghdl in one process, so that combination is under
+the GPL's terms: whoever passes on something that contains both (a container image, a
+bundle) has to meet the GPL for it, GHDL's source offer included. That is why this
+repository ships neither: the Containerfile builds GHDL from its source on your machine.
+The query side (everything but `ghdl.py` and `index.py`) reads only SQLite and does not
+load GHDL.
 
 ## Layout
 
