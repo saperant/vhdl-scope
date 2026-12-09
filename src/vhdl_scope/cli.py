@@ -58,7 +58,8 @@ def parser() -> argparse.ArgumentParser:
     add("diags", "GHDL diagnostics recorded at build time",
         (("pattern",), dict(nargs="?")),
         (("--errors",), dict(action="store_true", help="errors only")))
-    add("def", "where an entity, package, signal, generic, constant, type or subprogram is defined", name)
+    add("def", "where an entity, package, signal, generic, constant, type or subprogram is "
+               "defined", name)
     add("refs", "every use of a symbol or entity", name,
         (("--role",), dict(choices=["r", "w", "c", "k", "p", "t", "x"],
                            help="only reads, writes (for a generic: overrides), control "

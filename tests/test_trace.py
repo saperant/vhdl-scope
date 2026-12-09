@@ -31,7 +31,7 @@ def test_generate_index_selects_one_element(soc):
 
 def test_slices_and_alias(zoo):
     out = zoo("drivers", "zoo_top.wide[5]")
-    assert "zoo_top.vhd:77" in out and "mux[3:0]" in out  # through the alias `low`
+    assert "zoo_top.vhd:77" in out and "data: .mux[1]" in out  # through the alias `low`
     assert "zoo_top.vhd:76" not in out
     out = zoo("drivers", "zoo_top.wide")
     assert ".bus_i.addr" in out
@@ -102,3 +102,56 @@ def test_individual_association_of_a_port(design):
     assert "drives: top.zh" in out and "top.zl" not in out
     assert "in    v  std_logic_vector(7 downto 0)  <= v(7 downto 4) => a, v(3 downto 0) => b" \
         in d("show", "top.u")
+
+
+TWO_PROCESS = """
+library ieee; use ieee.std_logic_1164.all; use ieee.numeric_std.all;
+entity tp is
+  generic (W : positive := 4);
+  port (clk, rst, go : in std_logic; d : in std_logic_vector(W - 1 downto 0);
+        q : out std_logic_vector(W - 1 downto 0); busy : out std_logic);
+end entity;
+architecture rtl of tp is
+  type state_t is (IDLE, RUN, DONE);
+  type reg_t is record
+    state : state_t;
+    data  : std_logic_vector(W - 1 downto 0);
+    cnt   : unsigned(W - 1 downto 0);
+  end record;
+  signal r, r_next : reg_t;
+begin
+  p_comb : process (all)
+    variable v : reg_t;
+    variable n : integer range 0 to 2 ** W - 1;
+  begin
+    v := r;
+    n := to_integer(r.cnt);
+    case r.state is
+      when IDLE => if go = '1' then v.state := RUN; v.data := d; end if;
+      when RUN  => v.cnt := to_unsigned(n + 1, W); if n = 3 then v.state := DONE; end if;
+      when DONE => v.state := IDLE;
+    end case;
+    r_next <= v;
+  end process;
+  p_seq : process (clk)
+  begin
+    if rising_edge(clk) then
+      r <= r_next;
+      if rst = '1' then r.state <= IDLE; end if;
+    end if;
+  end process;
+  q    <= r.data;
+  busy <= '1' when r.state /= IDLE else '0';
+end architecture;
+"""
+
+
+def test_two_process_record_is_traced_field_by_field(design):
+    d = design({"tp.vhd": TWO_PROCESS}, "--top", "tp")
+    assert "var reg_t" in d("show", "tp.p_comb.v")
+    assert d.sql("SELECT width FROM sym WHERE rel='p_comb.n'") == [["4"]]
+    out = d("fanin", "tp.q", "--through-regs")
+    assert "<- tp.r_next.data" in out and "<- tp.p_comb.v.data" in out
+    assert "<- tp.d  [primary input]" in out
+    out = d("fanout", "tp.d", "--through-regs", "--data-only")
+    assert "tp.r.data" in out and "tp.q" in out and "busy" not in out

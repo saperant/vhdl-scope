@@ -43,7 +43,7 @@ def test_libraries_and_file_list(design):
                "--top", "top", "-f", "files.f")
     assert "indexed 1 instances" in d.build_output
     assert "std_logic_vector(11 downto 0)" in d("show", "top.q")
-    assert d("def", "WIDTH").strip().endswith("localparam cfg.WIDTH = 12")
+    assert d("def", "WIDTH").strip().endswith("localparam cfg.WIDTH  positive = 12")
 
 
 def test_rebuild_if_stale(design):

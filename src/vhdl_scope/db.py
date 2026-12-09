@@ -9,7 +9,7 @@ from __future__ import annotations
 import os
 import sqlite3
 
-SCHEMA_VERSION = "v1"
+SCHEMA_VERSION = "v2"
 DEFAULT_DB = os.path.join(".vhdl-scope", "index.db")
 
 SCHEMA = """
@@ -22,7 +22,8 @@ CREATE TABLE meta(key TEXT PRIMARY KEY, value TEXT);
 CREATE TABLE file(id INTEGER PRIMARY KEY, path TEXT UNIQUE, mtime REAL, size INTEGER);
 
 -- Definitions as written in source: module / interface / program / package.
-CREATE TABLE def(id INTEGER PRIMARY KEY, name TEXT COLLATE NOCASE, kind TEXT, file_id INTEGER, line INTEGER,
+CREATE TABLE def(id INTEGER PRIMARY KEY, name TEXT COLLATE NOCASE, kind TEXT,
+                 file_id INTEGER, line INTEGER,
                  end_line INTEGER);
 
 -- A body is one unique elaboration of a definition (definition + parameter values).
@@ -35,7 +36,8 @@ CREATE TABLE body(id INTEGER PRIMARY KEY, def_name TEXT COLLATE NOCASE, kind TEX
 -- dir is set for ports: in out inout ref. width is in bits. value is set for params / enums.
 -- overridden = 1 for a parameter whose value was set by the instantiation.
 -- type_id is set when the signal has structure (a vector, an array, a struct): see type.
-CREATE TABLE sym(id INTEGER PRIMARY KEY, body_id INTEGER, rel TEXT COLLATE NOCASE, name TEXT COLLATE NOCASE, kind TEXT,
+CREATE TABLE sym(id INTEGER PRIMARY KEY, body_id INTEGER, rel TEXT COLLATE NOCASE,
+                 name TEXT COLLATE NOCASE, kind TEXT,
                  dir TEXT, type TEXT, width INTEGER, value TEXT, file_id INTEGER, line INTEGER,
                  overridden INTEGER, type_id INTEGER);
 
@@ -53,7 +55,8 @@ CREATE TABLE field(type_id INTEGER, name TEXT, lo INTEGER, hi INTEGER, ftype INT
 -- for a black box (unknown module). bind is set for an instance that a bind directive put
 -- there: the target of the directive as written (a module name or an instance path); file
 -- and line are then those of the directive.
-CREATE TABLE child(id INTEGER PRIMARY KEY, body_id INTEGER, rel TEXT COLLATE NOCASE, name TEXT COLLATE NOCASE, def_name TEXT COLLATE NOCASE,
+CREATE TABLE child(id INTEGER PRIMARY KEY, body_id INTEGER, rel TEXT COLLATE NOCASE,
+                   name TEXT COLLATE NOCASE, def_name TEXT COLLATE NOCASE,
                    child_body INTEGER, file_id INTEGER, line INTEGER, bind TEXT);
 
 -- Interface port binding of a child, relative to the parent body.
@@ -62,7 +65,8 @@ CREATE TABLE child(id INTEGER PRIMARY KEY, body_id INTEGER, rel TEXT COLLATE NOC
 CREATE TABLE child_ifconn(child_id INTEGER, port TEXT, kind TEXT, ref TEXT, modport TEXT);
 
 -- The fully expanded instance tree.
-CREATE TABLE inst(id INTEGER PRIMARY KEY, parent INTEGER, path TEXT COLLATE NOCASE UNIQUE, name TEXT COLLATE NOCASE,
+CREATE TABLE inst(id INTEGER PRIMARY KEY, parent INTEGER, path TEXT COLLATE NOCASE UNIQUE,
+                  name TEXT COLLATE NOCASE,
                   def_name TEXT COLLATE NOCASE, body_id INTEGER, child_id INTEGER, depth INTEGER);
 
 -- Resolved interface port binding per instance: target is the path of the interface instance.
@@ -77,9 +81,11 @@ CREATE TABLE proc(id INTEGER PRIMARY KEY, body_id INTEGER, kind TEXT, seq INTEGE
 -- One flow per assignment (or per connection of a gate primitive, or per assertion: a flow
 -- of kind assert / assume / cover reads signals and writes none). ctx_id is the innermost
 -- enclosing condition (if / case / loop), NULL when unconditional. value is the right-hand
--- side as written when it reads no signal (a literal, an enum value, a parameter).
+-- side as written when it reads no signal (a literal, an enum value, a parameter). copy is 1
+-- when the assignment moves one object or part of one as it is (`r <= r_next`): bit n of what
+-- is written is bit n of what is read, counted from the low end of each access.
 CREATE TABLE flow(id INTEGER PRIMARY KEY, proc_id INTEGER, body_id INTEGER, file_id INTEGER,
-                  line INTEGER, ctx_id INTEGER, kind TEXT, value TEXT);
+                  line INTEGER, ctx_id INTEGER, kind TEXT, value TEXT, copy INTEGER);
 
 -- What a flow touches. role: w (written), r (data read), c (control read: an index
 -- expression of the target), k (clock / event of the process).

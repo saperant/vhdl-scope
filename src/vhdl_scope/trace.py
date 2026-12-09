@@ -180,12 +180,29 @@ class Tracer:
 
     # ------------------------------------------------------------------ flows
 
-    def flow_edge(self, inst: Inst, flow_id: int, want: tuple[str, ...]) -> Edge:
+    def flow_edge(self, inst: Inst, flow_id: int, want: tuple[str, ...],
+                  through: tuple[Node, int | None, int | None] | None = None) -> Edge:
+        """The edge of a flow. `through` is (node asked about, lo, hi of the access of the
+        flow that touches it): when the flow copies an object as it is, the other side is
+        narrowed to the bits that correspond to the node."""
         f, rows = self.flow_rows(flow_id, want)
         edge = Edge(f[6] or f[0], f[3], f[4], bool(f[1]) and f[6] is None,
                     f[2] if f[6] is None or f[6] == f[0] else None, flow_id=flow_id, ctx=inst)
         for role, row in rows:
             self.to_node(inst, row, edge, role)
+        if f[7] and through is not None and through[0].lo is not None:
+            node, alo, _ahi = through
+            first = max(node.lo - (alo or 0), 0)
+            last = node.hi - (alo or 0)
+            ends = []
+            for role, n in edge.ends:
+                if role in ("r", "w"):
+                    base = n.lo or 0
+                    top = n.hi if n.lo is not None else (n.sym.width or 0) - 1
+                    if top >= base:
+                        n = make_node(n.inst, n.sym, base + first, min(base + last, top))
+                ends.append((role, n))
+            edge.ends = ends
         return edge
 
     def flow_rows(self, flow_id: int, want: tuple[str, ...]):
@@ -196,7 +213,8 @@ class Tracer:
         if got is not None:
             return got
         ix = self.ix
-        f = tuple(ix.one("SELECT p.kind, p.seq, p.clock, f.file_id, f.line, f.ctx_id, f.kind "
+        f = tuple(ix.one("SELECT p.kind, p.seq, p.clock, f.file_id, f.line, f.ctx_id, f.kind, "
+                         "f.copy "
                          "FROM flow f JOIN proc p ON p.id=f.proc_id WHERE f.id=?", (flow_id,)))
         marks = ",".join("?" * len(want))
         rows = [(role, tuple(row)) for role, *row in ix.q(
@@ -271,20 +289,20 @@ class Tracer:
         edges: list[Edge] = []
         seen_flows: set[tuple[int, int]] = set()
 
-        def add_flow(ctx: Inst, flow_id: int) -> None:
+        def add_flow(ctx: Inst, flow_id: int, lo, hi) -> None:
             if (ctx.id, flow_id) not in seen_flows:
                 seen_flows.add((ctx.id, flow_id))
-                edges.append(self.flow_edge(ctx, flow_id, want))
+                edges.append(self.flow_edge(ctx, flow_id, want, (node, lo, hi)))
 
         # assignments in the same body
         for flow_id, lo, hi in ix.q(
                 "SELECT flow_id, lo, hi FROM access WHERE sym_id=? AND role='w'", (sym.id,)):
             if overlaps(node.lo, node.hi, lo, hi):
-                add_flow(inst, flow_id)
+                add_flow(inst, flow_id, lo, hi)
         # assignments elsewhere, through interface ports and hierarchical references
         for ctx, (flow_id, lo, hi, role) in self.foreign_hits(node, "access"):
             if role == "w" and overlaps(node.lo, node.hi, lo, hi):
-                add_flow(ctx, flow_id)
+                add_flow(ctx, flow_id, lo, hi)
         # this is an input port: follow the connection in the parent
         if sym.dir in ("in", "inout") and inst.parent is not None and sym.rel == sym.name:
             parent = ix.inst(inst.parent)
@@ -331,11 +349,12 @@ class Tracer:
         edges: list[Edge] = []
         seen: set[tuple[int, int]] = set()
 
-        def add_flow(ctx: Inst, flow_id: int, role: str) -> None:
+        def add_flow(ctx: Inst, flow_id: int, role: str, lo=None, hi=None) -> None:
             if (ctx.id, flow_id) in seen:
                 return
             seen.add((ctx.id, flow_id))
-            edge = self.flow_edge(ctx, flow_id, ("w",))
+            edge = self.flow_edge(ctx, flow_id, ("w",),
+                                  (node, lo, hi) if role == "r" else None)
             edge.ends = [(role, n) for _, n in edge.ends]
             edges.append(edge)
 
@@ -343,10 +362,10 @@ class Tracer:
                 "SELECT flow_id, role, lo, hi FROM access WHERE sym_id=? AND role!='w'",
                 (sym.id,)):
             if role in roles and overlaps(node.lo, node.hi, lo, hi):
-                add_flow(inst, flow_id, role)
+                add_flow(inst, flow_id, role, lo, hi)
         for ctx, (flow_id, lo, hi, role) in self.foreign_hits(node, "access"):
             if role in roles and overlaps(node.lo, node.hi, lo, hi):
-                add_flow(ctx, flow_id, role)
+                add_flow(ctx, flow_id, role, lo, hi)
         # conditions that read it control every assignment below them
         hits = [(inst, tuple(r)) for r in ix.q(
             "SELECT ctx_id, lo, hi FROM ctrl WHERE sym_id=?", (sym.id,))]

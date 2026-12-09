@@ -35,7 +35,8 @@ SELECTS = (K.Indexed_Name, K.Slice_Name, K.Selected_Element)
 PROCESSES = (K.Sensitized_Process_Statement, K.Process_Statement)
 EDGES = ("rising_edge", "falling_edge")
 MODE = {
-    nodes.Iir_Mode.In_Mode: "in", nodes.Iir_Mode.Out_Mode: "out", nodes.Iir_Mode.Inout_Mode: "inout",
+    nodes.Iir_Mode.In_Mode: "in", nodes.Iir_Mode.Out_Mode: "out",
+    nodes.Iir_Mode.Inout_Mode: "inout",
     nodes.Iir_Mode.Buffer_Mode: "out", nodes.Iir_Mode.Linkage_Mode: "inout",
 }
 CONC_ASSIGN = (K.Concurrent_Simple_Signal_Assignment, K.Concurrent_Conditional_Signal_Assignment,
@@ -312,6 +313,8 @@ class Indexer:
                 typ = G.get_value(scope.inst, decl).typ or 0
             except Exception:
                 typ = 0
+        else:
+            typ = G.declared_type(scope.inst, decl)
         dirn = None
         if k == K.Interface_Signal_Declaration:
             dirn = MODE.get(nodes.Get_Mode(decl), "in")
@@ -332,6 +335,8 @@ class Indexer:
         if value is None and kind == "localparam" and has("Default_Value", decl) \
                 and nodes.Get_Default_Value(decl):
             value = self.expr_text_of_decl(decl)  # not read (a record ...): as written
+        if value is None and kind == "param":
+            value = "?"  # a record, an array of something else than bits, or no value at all
         self.add_sym(B, inst, decl, kind, rel_prefix + self.name(decl), type_=ttext, width=width,
                      value=value, overridden=overridden, body_id=body_id)
 
@@ -482,6 +487,8 @@ class Indexer:
                 _, left, right, elem, width, _ = info
                 n_el = abs(left - right) + 1
                 ew = width // n_el
+                if not ew:
+                    return decl, None, lo, hi, dyn  # elements without bits (a null range)
                 v = G.static_int(scope.inst, idx)
                 if v is None or not min(left, right) <= v <= max(left, right):
                     dyn = dyn + [idx]
@@ -498,11 +505,14 @@ class Indexer:
         _, left, right, elem, width, _ = info
         n_el = abs(left - right) + 1
         ew = width // n_el
+        if not ew:
+            return decl, None, lo, hi, dyn
         bounds = self.range_bounds(scope, rng)
         if bounds is None:
             return decl, None, lo, hi, dyn + [rng]
         a, c = bounds
-        if not (min(left, right) <= a <= max(left, right) and min(left, right) <= c <= max(left, right)):
+        inside = range(min(left, right), max(left, right) + 1)
+        if a not in inside or c not in inside:
             return decl, None, lo, hi, dyn
         base_lo = lo or 0
         p1, p2 = abs(a - right), abs(c - right)
@@ -577,7 +587,11 @@ class Indexer:
         if not n:
             return None
         k = nodes.Get_Kind(n)
-        ent = nodes.Get_Named_Entity(n) if k in NAMES else (n if k == K.Enumeration_Literal else Null)
+        ent = Null
+        if k in NAMES:
+            ent = nodes.Get_Named_Entity(n)
+        elif k == K.Enumeration_Literal:
+            ent = n
         if ent and nodes.Get_Kind(ent) == K.Enumeration_Literal and nodes.Get_Identifier(ent):
             s = self.name(ent)
             return s if s and s[0] != "'" else None
@@ -610,7 +624,8 @@ class Indexer:
     # ------------------------------------------------------------------- flows
 
     def add_flow(self, B: Body, scope: Scope, pid: int, stmt: int, targets: list[Leaf],
-                 reads: list[Leaf], ctrl: list[Leaf], clocks, ctx, kind=None, value=None) -> None:
+                 reads: list[Leaf], ctrl: list[Leaf], clocks, ctx, kind=None, value=None,
+                 copy=None) -> None:
         if not targets and kind is None:
             return
         fid = self.new_id("flow")
@@ -618,7 +633,7 @@ class Indexer:
         self.max_line = max(self.max_line, line or 0)
         if any(self.lookup(B, scope, r.decl) is not None for r in reads):
             value = None
-        self.rows["flow"].append((fid, pid, B.id, f, line, ctx, kind, value))
+        self.rows["flow"].append((fid, pid, B.id, f, line, ctx, kind, value, copy))
         self.emit("access", fid, "w", B, scope, targets, "w")
         self.emit("access", fid, "r", B, scope, reads, "r")
         if ctrl:
@@ -675,7 +690,8 @@ class Indexer:
                 return clean(text.split(op, 1)[1], 60) or None
         return None
 
-    def waveforms(self, B: Body, scope: Scope, chain_: int, reads: list[Leaf], ctl: list[Leaf]) -> int:
+    def waveforms(self, B: Body, scope: Scope, chain_: int, reads: list[Leaf],
+                  ctl: list[Leaf]) -> int:
         """Reads of a waveform chain; the value expression when there is exactly one."""
         only, n = Null, 0
         for w in G.chain(chain_):
@@ -693,8 +709,9 @@ class Indexer:
         reads: list[Leaf] = []
         self.target(B, scope, nodes.Get_Target(s), targets, idx)
         value = None
+        moved = Null  # the right-hand side, when there is one expression
         if k in (K.Simple_Signal_Assignment_Statement, K.Concurrent_Simple_Signal_Assignment):
-            v = self.waveforms(B, scope, nodes.Get_Waveform_Chain(s), reads, idx)
+            moved = v = self.waveforms(B, scope, nodes.Get_Waveform_Chain(s), reads, idx)
             value = (self.enum_name(v) if v else None) or self.rhs_text(s)
         elif k in (K.Conditional_Signal_Assignment_Statement,
                    K.Concurrent_Conditional_Signal_Assignment):
@@ -708,7 +725,7 @@ class Indexer:
                 if has("Associated_Chain", sw) and not nodes.Get_Same_Alternative_Flag(sw):
                     self.waveforms(B, scope, nodes.Get_Associated_Chain(sw), reads, idx)
         elif k == K.Variable_Assignment_Statement:
-            v = nodes.Get_Expression(s)
+            moved = v = nodes.Get_Expression(s)
             self.leaves(B, scope, v, reads, idx)
             value = self.enum_name(v) or self.rhs_text(s)
             # `v := v or x` runs in sequence: the variable does not feed itself
@@ -722,7 +739,14 @@ class Indexer:
             return
         if idx:
             value = None
-        self.add_flow(B, scope, pid, s, targets, reads, idx, clocks, ctx, value=value)
+        copy = None
+        if moved and not idx and len(targets) == 1 and len(reads) == 1 \
+                and nodes.Get_Kind(moved) in NAMES + SELECTS:
+            b = self.base(B, scope, moved)
+            if b is not None and not b[4] and b[0] == reads[0].decl:
+                copy = 1
+        self.add_flow(B, scope, pid, s, targets, reads, idx, clocks, ctx, value=value,
+                      copy=copy)
 
     def call(self, B: Body, scope: Scope, pid: int, s: int, ctx, clocks) -> None:
         """A procedure call: actuals of out / inout parameters are written, the rest read."""
@@ -745,7 +769,9 @@ class Indexer:
             if not has("Actual", a):
                 continue
             actual = nodes.Get_Actual(a)
-            mode = nodes.Get_Mode(formal) if formal and has("Mode", formal) else nodes.Iir_Mode.In_Mode
+            mode = nodes.Iir_Mode.In_Mode
+            if formal and has("Mode", formal):
+                mode = nodes.Get_Mode(formal)
             if mode in (nodes.Iir_Mode.Out_Mode, nodes.Iir_Mode.Inout_Mode):
                 self.target(B, scope, actual, targets, idx)
             if mode != nodes.Iir_Mode.Out_Mode:
@@ -755,7 +781,9 @@ class Indexer:
 
     def choices_text(self, alt: int) -> str | None:
         text, stop = self.text_at(nodes.Get_Location(alt), ("=>",))
-        text = clean(after_word(text, "when") if text.lstrip().lower().startswith("when") else text, 80)
+        if text.lstrip().lower().startswith("when"):
+            text = after_word(text, "when")
+        text = clean(text, 80)
         return text or None
 
     def choice_names(self, first: int) -> str | None:
@@ -796,7 +824,8 @@ class Indexer:
         elif k == K.Case_Statement:
             sel = nodes.Get_Expression(s)
             text, _ = self.text_at(nodes.Get_Location(s), ("is",))
-            c = self.cond(B, scope, pid, ctx, [sel], "case", clean(after_word(text, "case"), 80) or None)
+            c = self.cond(B, scope, pid, ctx, [sel], "case",
+                          clean(after_word(text, "case"), 80) or None)
             alt = nodes.Get_Case_Statement_Alternative_Chain(s)
             while alt:
                 group = alt
@@ -864,7 +893,8 @@ class Indexer:
                 for c in G.chain(nodes_meta.Get_Iir(n, f)):
                     self.find_clocks(B, scope, c, out, depth + 1)
 
-    def add_proc(self, B: Body, kind: str, seq: int, clock, stmt: int, pid: int | None = None) -> int:
+    def add_proc(self, B: Body, kind: str, seq: int, clock, stmt: int,
+                 pid: int | None = None) -> int:
         pid = pid or self.new_id("proc")
         fid, line = self.at(stmt)
         self.rows["proc"].append((pid, B.id, kind, seq, clock, fid, line,
@@ -1260,6 +1290,8 @@ class Indexer:
             return None
         _, left, right, elem, width, _ = info
         ew = width // (abs(left - right) + 1)
+        if not ew:
+            return None
         inside = range(min(left, right), max(left, right) + 1)
         if k == K.Indexed_Name:
             idx = list(pyutils.flist_iter(nodes.Get_Index_List(n)))
@@ -1285,7 +1317,7 @@ class Indexer:
         for p in G.chain(nodes.Get_Port_Chain(ent)):
             if nodes.Get_Kind(p) == K.Interface_Signal_Declaration:
                 self.object_sym(B, scope, p, "")
-        for d in list(G.chain(nodes.Get_Generic_Chain(ent))) + list(G.chain(nodes.Get_Port_Chain(ent))):
+        for d in [*G.chain(nodes.Get_Generic_Chain(ent)), *G.chain(nodes.Get_Port_Chain(ent))]:
             self.decl_uses(B, scope, d)
         self.declarations(B, scope, nodes.Get_Declaration_Chain(ent), "")
         self.declarations(B, scope, nodes.Get_Declaration_Chain(arch), "")
@@ -1325,7 +1357,7 @@ class Indexer:
             key = ("package", lu)
             bid = self.body_ids[key] = len(self.body_ids) + 1
             self.body_rows[bid] = [bid, pname, "package", pname]
-            elaborated = bool(self.top_inst) and nodes.Get_Elab_Flag(nodes.Get_Design_Unit(lu))
+            elaborated = G.package_elaborated(lu)
             for d in G.chain(nodes.Get_Declaration_Chain(lu)):
                 try:
                     dk = nodes.Get_Kind(d)
@@ -1340,13 +1372,13 @@ class Indexer:
                     elif dk in (K.Function_Declaration, K.Procedure_Declaration):
                         if self.implicit(d):
                             continue
-                        self.add_sym(None, 0, d, "function" if dk == K.Function_Declaration else "task",
-                                     self.name(d), body_id=bid)
+                        kind = "function" if dk == K.Function_Declaration else "task"
+                        self.add_sym(None, 0, d, kind, self.name(d), body_id=bid)
                 except Exception as ex:
                     self.warn(f"package {pname}: {ex!r}")
 
     def flush(self) -> None:
-        marks = {"sym": 13, "child": 9, "proc": 8, "flow": 8, "access": 8, "conn": 8,
+        marks = {"sym": 13, "child": 9, "proc": 8, "flow": 9, "access": 8, "conn": 8,
                  "conn_sym": 8, "ref": 5, "ctx": 6, "ctrl": 7, "field": 5, "type": 6, "gen": 9}
         for table, n in marks.items():
             rows = self.rows[table]
@@ -1386,18 +1418,21 @@ class Indexer:
                 rows.clear()
         con.executemany("INSERT INTO inst VALUES (?,?,?,?,?,?,?,?)", rows)
         con.executemany("UPDATE body SET n_inst=? WHERE id=?", [(n, b) for b, n in count.items()])
-        con.executemany("UPDATE body SET canon_path=? WHERE id=?", [(p, b) for b, p in canon.items()])
+        con.executemany("UPDATE body SET canon_path=? WHERE id=?",
+                        [(p, b) for b, p in canon.items()])
         return next_id
 
     def run(self) -> dict:
         self.index_units()
         self.flush()
         top = self.top_inst
-        arch = G.source_scope(top)
-        ent = G.get_entity(arch)
-        top_bid, _ = self.body_of(top, ("top",))
-        self.body_rows[top_bid][3] = self.name(ent)
-        self.queue.append((top, top_bid))
+        ent = top_bid = None
+        if top:
+            arch = G.source_scope(top)
+            ent = G.get_entity(arch)
+            top_bid, _ = self.body_of(top, ("top",))
+            self.body_rows[top_bid][3] = self.name(ent)
+            self.queue.append((top, top_bid))
         while self.queue:
             inst, bid = self.queue.pop()
             try:
@@ -1415,6 +1450,10 @@ class Indexer:
             self.def_rows)
         self.con.executemany("INSERT INTO body(id, def_name, kind, canon_path) VALUES (?,?,?,?)",
                              list(self.body_rows.values()))
+        if not top:
+            # nothing elaborated: the definitions are still worth having (def, outline)
+            return {"tops": "", "instances": 0, "bodies": 0, "walk_fallbacks": 0,
+                    "dead_branches": 0}
         n_inst = self.expand(self.name(ent), self.name(ent), top_bid)
         return {
             "tops": self.name(ent),
@@ -1550,8 +1589,6 @@ def build_here(args: list[str], db_path: str) -> dict:
         G.init(options)
     except G.GhdlError as ex:
         raise BuildError(str(ex)) from ex
-    for k, v in overrides:
-        G.add_generic_override(k, v)
     problems: list[str] = []
     for kind, v in plan:
         if kind == "work":
@@ -1566,15 +1603,15 @@ def build_here(args: list[str], db_path: str) -> dict:
     diags = G.messages()
     top_inst = 0
     if not G.n_errors():
-        top_inst = G.elaborate(top, arch)
+        try:
+            top_inst = G.elaborate(top, arch, overrides)
+        except G.GhdlError as ex:
+            raise BuildError(str(ex)) from ex
         diags += G.messages()
     t1 = time.time()
     con = db.create(db_path)
     ix = Indexer(con, top_inst)
-    if top_inst:
-        stats = ix.run()
-    else:
-        stats = {"tops": "", "instances": 0, "bodies": 0, "walk_fallbacks": 0, "dead_branches": 0}
+    stats = ix.run()
     ix.flush()
     n_err = n_warn = 0
     rows = []

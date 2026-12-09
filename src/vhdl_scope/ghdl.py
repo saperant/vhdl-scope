@@ -78,6 +78,7 @@ Inst = c_void_p
 configure = _ada("vhdl__configuration__configure", Node, c_int32, c_int32, c_int32)
 _add_verification_units = _ada("vhdl__configuration__add_verification_units", None)
 _apply_generic_override = _ada("vhdl__configuration__apply_generic_override", None, Node)
+_check_top = _ada("vhdl__configuration__check_entity_declaration_top", None, Node, c_bool)
 _entity_from_configuration = _ada("vhdl__utils__get_entity_from_configuration", Node, Node)
 _elab_top_unit = _ada("elab__vhdl_insts__elab_top_unit", Inst, Node)
 
@@ -89,6 +90,9 @@ get_value = _ada("elab__vhdl_context__get_value", Valtyp, Inst, Node)
 _is_elaborated = _ada("elab__vhdl_context__is_elaborated", c_bool, Inst, Node)
 _read_discrete = _ada("elab__vhdl_values__read_discrete", c_int64, Valtyp)
 _read_discrete_mem = _ada("elab__vhdl_objtypes__read_discrete", c_int64, c_void_p, c_void_p)
+_get_subtype_object = _ada("elab__vhdl_context__get_subtype_object", c_void_p, Inst, Node)
+# the function of the two overloads (the procedure comes first in the package)
+_synth_subtype = _ada("elab__vhdl_types__synth_subtype_indication__2", c_void_p, Inst, Node)
 _get_memtyp = _ada("elab__vhdl_values__get_memtyp", Memtyp, Valtyp)
 type_width = _ada("elab__vhdl_objtypes__get_type_width", c_uint32, c_void_p)
 array_bound = _ada("elab__vhdl_objtypes__get_array_bound", Bound, c_void_p)
@@ -169,7 +173,8 @@ class Sources:
         p = self.paths.get(sfe)
         if p is None:
             d = ident(files_map.Get_Directory_Name(sfe))
-            p = self.paths[sfe] = os.path.normpath(os.path.join(d, ident(files_map.Get_File_Name(sfe))))
+            name = ident(files_map.Get_File_Name(sfe))
+            p = self.paths[sfe] = os.path.normpath(os.path.join(d, name))
         return p
 
     def text(self, sfe: int) -> str:
@@ -245,6 +250,33 @@ def add_generic_override(key: str, value: str) -> None:
     f(k, _Bounds(1, len(k)), v, _Bounds(1, len(v)))
 
 
+_create_iir = _ada("vhdl__nodes__create_iir", Node, ctypes.c_int)
+_location_copy = _ada("vhdl__nodes__location_copy", None, Node, Node)
+
+
+def override_generics(entity: int, overrides: list[tuple[str, str]]) -> None:
+    """-gNAME=VALUE for the top. GHDL takes integers, enumerations and strings; a real is
+    done here the way GHDL does the others: a literal becomes the default value."""
+    generics = {name(g).lower(): g for g in chain(nodes.Get_Generic_Chain(entity))}
+    for key, value in overrides:
+        g = generics.get(key.lower())
+        t = base_type(nodes.Get_Type(g)) if g else Null
+        if t and nodes.Get_Kind(t) == K.Floating_Type_Definition:
+            try:
+                number = float(value)
+            except ValueError:
+                raise GhdlError(f"-g{key}={value}: {key} is a real, and '{value}' is "
+                                "not a number") from None
+            lit = _create_iir(K.Floating_Point_Literal)
+            _location_copy(lit, g)
+            nodes.Set_Fp_Value(lit, number)
+            nodes.Set_Type(lit, nodes.Get_Type(g))
+            nodes.Set_Expr_Staticness(lit, nodes.Iir_Staticness.Locally)
+            nodes.Set_Default_Value(g, lit)
+        else:
+            add_generic_override(key, value)
+
+
 def init(options: list[str]) -> None:
     """Options (--std=08, -P..., --ieee=..., -frelaxed) and what ghdl's synthesis sets
     before it loads files; then the std library."""
@@ -268,7 +300,8 @@ def init(options: list[str]) -> None:
 
 
 def set_work(library: str) -> None:
-    c_int32.in_dll(L, "libraries__work_library_name").value = name_table.Get_Identifier(library.lower())
+    ident_ = name_table.Get_Identifier(library.lower())
+    c_int32.in_dll(L, "libraries__work_library_name").value = ident_
     libraries.Load_Work_Library(True)
 
 
@@ -299,17 +332,56 @@ def load_file(path: str) -> list[int]:
     return units
 
 
-def elaborate(top: str, arch: str | None = None) -> int:
+ELABORATED_UNITS: set[int] = set()
+_PACKAGE_ELABORATED: dict[int, bool] = {}
+_TOP: list[int] = []
+_get_package_object = _ada("elab__vhdl_context__get_package_object", c_void_p, Inst, Node)
+
+
+def package_elaborated(pkg: int) -> bool:
+    """Whether a package (not a generic one) has an instance to read values from: it is in
+    the configuration, so GHDL has annotated it, and elaboration has not dropped its
+    instance, as it does for a package that nothing in the design uses."""
+    got = _PACKAGE_ELABORATED.get(pkg)
+    if got is None:
+        unit = nodes.Get_Parent(pkg)
+        got = _PACKAGE_ELABORATED[pkg] = bool(
+            _TOP and unit in ELABORATED_UNITS and nodes.Get_Kind(unit) == K.Design_Unit
+            and not nodes.Get_Package_Header(pkg) and _get_package_object(_TOP[0], pkg))
+    return got
+
+
+def elaborate(top: str, arch: str | None = None,
+              overrides: list[tuple[str, str]] | None = None) -> int:
     """Configure and elaborate; the instance of the top architecture, 0 on errors."""
-    config = configure(work_library(), name_table.Get_Identifier(top.lower()),
-                       name_table.Get_Identifier(arch.lower()) if arch else name_table.Null_Identifier)
+    arch_id = name_table.Get_Identifier(arch.lower()) if arch else name_table.Null_Identifier
+    config = configure(work_library(), name_table.Get_Identifier(top.lower()), arch_id)
     if not config or n_errors():
         return 0
     _add_verification_units()
-    _apply_generic_override(_entity_from_configuration(config))
+    entity = _entity_from_configuration(config)
+    override_generics(entity, overrides or [])
+    _apply_generic_override(entity)
+    # what GHDL's own front ends do before elaboration: a top whose generics have no value
+    # (or whose ports no bounds) is an error message here and an internal error later
+    _check_top(entity, False)
     if n_errors():
         return 0
-    return _elab_top_unit(nodes.Get_Library_Unit(config)) or 0
+    top_inst = _elab_top_unit(nodes.Get_Library_Unit(config)) or 0
+    # the evaluator allocates the frame of a function call in Instance_Pool, which
+    # elaboration leaves unset when it is done: give it the pool synthesis would
+    pool = ctypes.c_void_p.in_dll(L, "elab__vhdl_objtypes__instance_pool")
+    if not pool.value:
+        pool.value = ctypes.addressof(ctypes.c_char.in_dll(L, "elab__vhdl_objtypes__process_pool"))
+    # the design units of the configuration: the packages among them have an instance
+    # (the Elab_Flag that marks them is cleared again when elaboration ends)
+    last = _ada("vhdl__configuration__design_units__last", c_int32)()
+    # the table instance starts with the pointer to its elements
+    table = ctypes.POINTER(c_int32).in_dll(L, "vhdl__configuration__design_units__t")
+    ELABORATED_UNITS.update(table[i] for i in range(last))
+    if top_inst:
+        _TOP.append(top_inst)
+    return top_inst
 
 
 # ---------------------------------------------------------------- values
@@ -344,6 +416,10 @@ def value_text(inst: int, decl: int, namer=name) -> str | None:
         v = _read_discrete(vt)
         lit = enum_literal(tnode, v)
         return namer(lit) if lit else str(v)
+    if kind == T_FLOAT:
+        # through the memory of the value: Read_Fp64 takes only one of the value kinds
+        mt = _get_memtyp(vt)
+        return repr(ctypes.c_double.from_address(mt.mem).value) if mt.mem else None
     if kind in ARRAYS:
         mt = _get_memtyp(vt)
         el = array_element(vt.typ)
@@ -409,8 +485,69 @@ def readable(decl: int) -> bool:
         unit = nodes.Get_Parent(pkg)
         if not unit or nodes.Get_Kind(unit) != K.Design_Unit:
             return False  # a package nested in something else
-        return bool(nodes.Get_Elab_Flag(unit))
+        return package_elaborated(pkg)
     return True
+
+
+def _declared(tnode: int) -> int:
+    d = nodes.Get_Type_Declarator(tnode) if nodes_meta.Has_Type_Declarator(
+        nodes.Get_Kind(tnode)) else Null
+    return d
+
+
+def _known_type(tnode: int) -> bool:
+    """A named type or subtype whose elaborated form an instance holds."""
+    d = _declared(tnode) if tnode else Null
+    if not d:
+        return False
+    if readable(d):
+        return True
+    # std.standard is elaborated without being marked as the other packages are
+    p = nodes.Get_Parent(d) if nodes_meta.Has_Parent(nodes.Get_Kind(d)) else Null
+    return bool(p) and nodes.Get_Kind(p) == K.Package_Declaration and name(p) == "standard"
+
+
+def declared_type(inst: int, decl: int) -> int:
+    """The elaborated type of an object that elaboration itself skipped (a variable of a
+    process): its subtype indication elaborated in the instance around it. 0 when that
+    cannot be done safely: a type local to the process, bounds that are not constant."""
+    t = nodes.Get_Type(decl)
+    if not t:
+        return 0
+    if _declared(t):
+        return (_get_subtype_object(inst, t) or 0) if _known_type(t) else 0
+    k = nodes.Get_Kind(t)
+    # an anonymous subtype: `std_logic_vector(W - 1 downto 0)`, `integer range 0 to N`
+    if k == K.Array_Subtype_Definition:
+        parent = nodes.Get_Parent_Type(t)
+        el = nodes.Get_Element_Subtype(t)
+        if not _known_type(parent) or not _known_type(el):
+            return 0
+        ranges = nodes.Get_Index_Constraint_List(t)
+        if not ranges or flists.Length(ranges) != 1:
+            return 0
+        rng = flists.Get_Nth_Element(ranges, 0)
+        if nodes.Get_Kind(rng) in (K.Integer_Subtype_Definition,
+                                   K.Enumeration_Subtype_Definition):
+            # analysis makes a subtype of the index out of `(7 downto 0)`
+            if _declared(rng):
+                rng = Null if not _known_type(rng) else rng
+            else:
+                rng = nodes.Get_Range_Constraint(rng)
+                if rng and nodes.Get_Kind(rng) != K.Range_Expression:
+                    rng = Null
+        elif nodes.Get_Kind(rng) != K.Range_Expression:
+            rng = Null
+        if not rng or (nodes.Get_Kind(rng) == K.Range_Expression and not _safe(rng)):
+            return 0
+    elif k in (K.Integer_Subtype_Definition, K.Enumeration_Subtype_Definition):
+        rng = nodes.Get_Range_Constraint(t)
+        if not _known_type(base_type(t)) or not rng \
+                or nodes.Get_Kind(rng) != K.Range_Expression or not _safe(rng):
+            return 0
+    else:
+        return 0
+    return _synth_subtype(inst, t) or 0
 
 
 def _safe(expr: int, depth: int = 0) -> bool:
