@@ -61,3 +61,44 @@ end architecture;
     out = d("check")
     assert "multidriven: m.s" in out
     assert "undriven: m.t" in out
+
+
+def test_state_machine_in_a_record_register(design):
+    from test_trace import TWO_PROCESS
+
+    d = design({"tp.vhd": TWO_PROCESS}, "--top", "tp")
+    out = d("fsm")
+    assert "tp.r.state  fsm, 3 states (state_t), next state in r_next.state, reset to IDLE" in out
+    assert "IDLE -> RUN" in out and "if go = '1'" in out
+    assert "RUN -> DONE" in out and "DONE -> IDLE" in out
+    assert "never entered" not in out
+
+
+def test_state_machine_in_one_clocked_process(design):
+    d = design({"one.vhd": """
+library ieee; use ieee.std_logic_1164.all;
+entity one is port (clk, rst, a : in std_logic; y : out std_logic); end entity;
+architecture rtl of one is
+  type st_t is (S0, S1, S2);
+  signal st : st_t;
+begin
+  process (clk)
+  begin
+    if rising_edge(clk) then
+      if rst = '1' then
+        st <= S0;
+      elsif st = S0 then
+        if a = '1' then st <= S1; end if;
+      elsif st = S1 then
+        st <= S2;
+      else
+        st <= S0;
+      end if;
+    end if;
+  end process;
+  y <= '1' when st = S2 else '0';
+end architecture;
+"""}, "--top", "one")
+    out = d("fsm")
+    assert "one.st  fsm, 3 states (st_t)" in out
+    assert "S0 -> S1" in out and "S1 -> S2" in out

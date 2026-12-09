@@ -1029,11 +1029,12 @@ def fsm(ix: Index, out: Output, root: str | None) -> None:
             first.setdefault(i.body_id, [i, 0])[1] += 1
     for body_id, (inst, n) in first.items():
         for m in checks.fsms(ix, body_id):
-            head = f"{inst.path}.{m.reg.rel}  fsm"
+            state = m.reg.rel + (f".{m.field}" if m.field else "")
+            head = f"{inst.path}.{state}  fsm"
             if m.states:
                 head += f", {len(m.states)} states ({m.type})"
             if m.next is not None:
-                head += f", next state in {m.next.rel}"
+                head += f", next state in {m.next.rel}" + (f".{m.field}" if m.field else "")
             if m.reset:
                 head += f", reset to {m.reset}"
             lines = [f"{ix.at(m.reg.file_id, m.reg.line)}: {head}"
@@ -1045,7 +1046,7 @@ def fsm(ix: Index, out: Output, root: str | None) -> None:
                 lines.append(f"    {arrow:{width}}  " + (f"if {t.cond}  " if t.cond else "")
                              + f"({ix.at(t.file_id, t.line)})")
             lines += [f"    {text}" for text in m.notes]
-            out.row("\n".join(lines), signal=f"{inst.path}.{m.reg.rel}", module=inst.def_name,
+            out.row("\n".join(lines), signal=f"{inst.path}.{state}", module=inst.def_name,
                     instances=n, type=m.type, states=[s[0] for s in m.states],
                     next=m.next.rel if m.next else None, reset=m.reset, notes=m.notes,
                     file=ix.file(m.reg.file_id), line=m.reg.line,

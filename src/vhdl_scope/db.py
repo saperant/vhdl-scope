@@ -9,7 +9,7 @@ from __future__ import annotations
 import os
 import sqlite3
 
-SCHEMA_VERSION = "v2"
+SCHEMA_VERSION = "v3"
 DEFAULT_DB = os.path.join(".vhdl-scope", "index.db")
 
 SCHEMA = """
@@ -49,7 +49,9 @@ CREATE TABLE sym(id INTEGER PRIMARY KEY, body_id INTEGER, rel TEXT COLLATE NOCAS
 CREATE TABLE type(id INTEGER PRIMARY KEY, kind TEXT, left INTEGER, right INTEGER,
                   elem INTEGER, width INTEGER);
 -- Direct members of a struct / union type: bit range inside it and the member's own type.
-CREATE TABLE field(type_id INTEGER, name TEXT, lo INTEGER, hi INTEGER, ftype INTEGER);
+-- tname is the name of the member's type as declared (the enum type of a state field).
+CREATE TABLE field(type_id INTEGER, name TEXT, lo INTEGER, hi INTEGER, ftype INTEGER,
+                   tname TEXT);
 
 -- Instances directly inside a body (rel goes through generate blocks). child_body is NULL
 -- for a black box (unknown module). bind is set for an instance that a bind directive put

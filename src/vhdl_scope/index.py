@@ -244,7 +244,8 @@ class Indexer:
                 for (fname, fnode), ftyp in zip(named[:MAX_FIELDS], els, strict=False):
                     w = G.type_width(ftyp)
                     if w:
-                        fields.append((fname, hi - w + 1, hi, self.type_id(ftyp, fnode)))
+                        fields.append((fname, hi - w + 1, hi, self.type_id(ftyp, fnode),
+                                       self.type_name(fnode)))
                     hi -= w
                 key = ("s", None, None, None, width, tuple(fields))
         elif kind == G.T_DISCRETE and width > 1:
@@ -257,7 +258,7 @@ class Indexer:
             self.rows["type"].append((tid, *key[:5]))
             if fields:
                 self.rows["field"].extend((tid, *f) for f in fields)
-            self.tinfo[tid] = (*key[:5], {f[0].lower(): f[1:] for f in fields or ()})
+            self.tinfo[tid] = (*key[:5], {f[0].lower(): f[1:4] for f in fields or ()})
         self.type_by_ptr[typ] = tid
         return tid
 
@@ -1379,7 +1380,7 @@ class Indexer:
 
     def flush(self) -> None:
         marks = {"sym": 13, "child": 9, "proc": 8, "flow": 9, "access": 8, "conn": 8,
-                 "conn_sym": 8, "ref": 5, "ctx": 6, "ctrl": 7, "field": 5, "type": 6, "gen": 9}
+                 "conn_sym": 8, "ref": 5, "ctx": 6, "ctrl": 7, "field": 6, "type": 6, "gen": 9}
         for table, n in marks.items():
             rows = self.rows[table]
             if rows:

@@ -743,8 +743,9 @@ class Design:
         for body_id, (inst, n) in first.items():
             for m in checks.fsms(self.ix, body_id):
                 out.append(StateMachine(
-                    Signal(self, make_node(inst, m.reg)),
-                    Signal(self, make_node(inst, m.next)) if m.next else None,
+                    Signal(self, make_node(inst, m.reg, *(m.part or ()))),
+                    Signal(self, make_node(inst, m.next, *(m.next_part or ())))
+                    if m.next else None,
                     tuple(s[0] for s in m.states), m.reset,
                     tuple((t.src, t.dst, t.cond or None, self.ix.file(t.file_id), t.line)
                           for t in m.transitions), tuple(m.notes), n))

@@ -543,6 +543,9 @@ class Fsm:
     reset: str | None
     transitions: list[Transition]
     notes: list[str]
+    field: str | None = None  # the member of a record register that holds the state
+    part: tuple | None = None  # its bit range in the register
+    next_part: tuple | None = None  # and in `next`
 
 
 def chain(ix: Index, ctx_id: int | None) -> list[tuple]:
@@ -571,14 +574,27 @@ def fsms(ix: Index, body_id: int) -> list[Fsm]:
             continue
         states = []
         if reg.type:
-            states = [(r[0], r[1]) for r in ix.q(
-                "SELECT name, min(value) FROM sym WHERE kind='enum' AND type=? AND (body_id=? "
-                "OR body_id IN (SELECT id FROM body WHERE kind IN ('package','unit'))) "
-                "GROUP BY name ORDER BY min(id)", (reg.type, body_id))]
+            states = enum_states(ix, reg.type, body_id)
         got = fsm_of(ix, reg, states, seq_written)
         if got is not None:
             out.append(got)
+        if t is not None and t[0] == "s":
+            for field, lo, hi, tname in ix.q(
+                    "SELECT name, lo, hi, tname FROM field WHERE type_id=? ORDER BY lo DESC",
+                    (reg.type_id,)):
+                states = enum_states(ix, tname, body_id) if tname else []
+                if states:
+                    got = field_fsm(ix, reg, field, lo, hi, tname, states, seq_written)
+                    if got is not None:
+                        out.append(got)
     return out
+
+
+def enum_states(ix: Index, type_name: str, body_id: int) -> list:
+    return [(r[0], r[1]) for r in ix.q(
+        "SELECT name, min(value) FROM sym WHERE kind='enum' AND type=? AND (body_id=? "
+        "OR body_id IN (SELECT id FROM body WHERE kind IN ('package','unit'))) "
+        "GROUP BY name ORDER BY min(id)", (type_name, body_id))]
 
 
 def flows_writing(ix: Index, sym_id: int) -> list:
@@ -629,6 +645,76 @@ def fsm_of(ix: Index, reg: Sym, states: list, seq_written: set) -> Fsm | None:
         reset = consts[0] if consts else None
         flows = [f for f in flows_writing(ix, nxt.id) if not f[5]]
     hold = {mine} | ({(nxt.id, None, None, None)} if nxt else set())
+    return fsm_from(ix, reg, nxt, reg.type, states, flows, {reg.name, reg.rel}, hold, reset)
+
+
+def flows_writing_part(ix: Index, sym_id: int, lo: int, hi: int) -> list:
+    """Flows that write bits lo..hi of a signal: the columns of flows_writing, then
+    copy and the range of the write."""
+    return [tuple(r) for r in ix.q(
+        "SELECT DISTINCT f.id, f.file_id, f.line, f.ctx_id, f.value, p.seq, p.kind, f.copy, "
+        "a.lo, a.hi FROM access a JOIN flow f ON f.id=a.flow_id JOIN proc p ON p.id=f.proc_id "
+        "WHERE a.sym_id=? AND a.role='w' AND f.kind IS NULL ORDER BY f.id", (sym_id,))
+        if overlaps(lo, hi, r[8], r[9])]
+
+
+def field_fsm(ix: Index, reg: Sym, field: str, lo: int, hi: int, tname: str, states: list,
+              seq_written: set) -> Fsm | None:
+    """A state machine whose state is one member of a record register: `r.state` of
+    `r <= r_next`, with the next state written to a member of r_next, or of a variable
+    that is copied into it."""
+    stages = [(reg.id, lo, hi)]  # the register, then what it is loaded from, back to front
+    flows: list = []
+    reset = None
+    nxt = None
+    for depth in range(4):
+        sym_id, slo, shi = stages[-1]
+        written = [f for f in flows_writing_part(ix, sym_id, slo, shi)
+                   if bool(f[5]) == (depth == 0)]
+        direct, sources = [], set()
+        for f in written:
+            src = None
+            if f[7] and f[4] is None:
+                reads = ix.q("SELECT sym_id, lo, hi FROM access WHERE flow_id=? AND role='r'",
+                             (f[0],))
+                if len(reads) == 1 and reads[0][0] is not None:
+                    at = (reads[0][1] or 0) + slo - (f[8] or 0)
+                    src = (reads[0][0], at, at + shi - slo)
+            if src is None:
+                direct.append(f[:7])
+            elif src not in stages:
+                sources.add(src)
+        follow = None
+        if len(sources) == 1:
+            cand = next(iter(sources))
+            if cand[0] not in seq_written and ix.sym(cand[0]).body_id == reg.body_id:
+                follow = cand
+        if follow is None:
+            flows += direct
+            break
+        if depth == 0:
+            consts = [f[4] for f in direct if f[4] is not None]
+            reset = consts[0] if consts else None
+            nxt = ix.sym(follow[0])
+        else:
+            flows += direct
+        stages.append(follow)
+    hold = {(s[0], None, None, None) for s in stages}
+    names = {f"{ix.sym(s[0]).name}.{field}" for s in stages}
+    m = fsm_from(ix, reg, nxt, tname, states, flows, names, hold, reset)
+    if m is not None:
+        m.field, m.part = field, (lo, hi)
+        m.next_part = stages[1][1:] if nxt is not None else None
+    return m
+
+
+def fsm_from(ix: Index, reg: Sym, nxt: Sym | None, type_name: str | None, states: list,
+             flows: list, sel_names: set, hold: set, reset: str | None) -> Fsm | None:
+    """The transitions that `flows` write: the conditions around each, and the state it
+    is written under (a case over, or a comparison with, one of sel_names)."""
+    sel_names = {n.lower() for n in sel_names}
+    compare = re.compile(r"\(?\s*(?:" + "|".join(re.escape(n) for n in sorted(sel_names))
+                         + r")\s*==?\s*([\w:]+)\s*\)?", re.I)
     names = {s[0] for s in states}
     transitions: list[Transition] = []
     selected = False
@@ -648,8 +734,7 @@ def fsm_of(ix: Index, reg: Sym, states: list, seq_written: set) -> Fsm | None:
                     continue
                 if tests & event:
                     continue  # the else of the reset test: the normal case
-                m = re.fullmatch(rf"\(?\s*{re.escape(reg.name)}\s*==\s*([\w:]+)\s*\)?",
-                                 text or "")
+                m = compare.fullmatch(text or "")
                 if m and not negate:
                     src, selected = m.group(1).rsplit("::", 1)[-1], True
                 elif text:
@@ -659,7 +744,7 @@ def fsm_of(ix: Index, reg: Sym, states: list, seq_written: set) -> Fsm | None:
                 conds.append(f"an item of case ({text})")
             elif kind in ("item", "default"):
                 sel = levels[n - 1][2] if n else None
-                over_state = sel is not None and sel.strip("() ") in (reg.name, reg.rel)
+                over_state = sel is not None and sel.strip("() ").lower() in sel_names
                 if over_state:
                     selected = True
                     src = text if kind == "item" else "default"
@@ -717,6 +802,6 @@ def fsm_of(ix: Index, reg: Sym, states: list, seq_written: set) -> Fsm | None:
             stuck = [s[0] for s in states if s[0] not in listed and s[0] in reached]
             if stuck:
                 notes.append("no way out written for: " + ", ".join(stuck))
-    return Fsm(reg, nxt, reg.type if states else None, states,
+    return Fsm(reg, nxt, type_name if states else None, states,
                reset.rsplit("::", 1)[-1] if reset and " " not in reset else reset,
                transitions, notes)
