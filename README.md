@@ -1,5 +1,13 @@
 # vhdl-scope
 
+> **vhdl-scope has moved to [saperant/hdl-scope](https://github.com/saperant/hdl-scope/tree/main/packages/vhdl-scope).**
+> Development, issues and releases continue there, with this repository's history. The code
+> here stays as it was at the move. To install from the new place:
+>
+> ```
+> uv tool install 'git+https://github.com/saperant/hdl-scope#subdirectory=packages/vhdl-scope'
+> ```
+
 A cscope for elaborated VHDL, made for AI agents and for people in a terminal. It is the
 sibling of [slang-scope](https://github.com/saperant/slang-scope) (SystemVerilog): the same index, the same commands,
 the same output, with GHDL as the frontend.
