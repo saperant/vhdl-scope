@@ -632,12 +632,12 @@ def fsms(ix: Index, body_id: int) -> list[Fsm]:
         if got is not None:
             out.append(got)
         if t is not None and t[0] == "s":
-            for field, lo, hi, tname in ix.q(
+            for fname, lo, hi, tname in ix.q(
                     "SELECT name, lo, hi, tname FROM field WHERE type_id=? ORDER BY lo DESC",
                     (reg.type_id,)):
                 states = enum_states(ix, tname, body_id) if tname else []
                 if states:
-                    got = field_fsm(ix, reg, field, lo, hi, tname, states, seq_written)
+                    got = field_fsm(ix, reg, fname, lo, hi, tname, states, seq_written)
                     if got is not None:
                         out.append(got)
     return out
